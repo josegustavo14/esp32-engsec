@@ -1,0 +1,12 @@
+.pio/
+build/
+sdkconfig
+sdkconfig.esp32dev
+sdkconfig.esp32dev.old
+main/wifi_secrets.h
+.vscode/c_cpp_properties.json
+.vscode/launch.json
+.vscode/.browse.c_cpp.db*
+
+main/admin_secrets.h
+admin_access.txt

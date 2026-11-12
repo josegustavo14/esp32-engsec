@@ -1,0 +1,20 @@
+# ============================================================
+# Necessario para o ESP32 funcionar como roteador (NAT/NAPT)
+# ============================================================
+CONFIG_LWIP_IP_FORWARD=y
+CONFIG_LWIP_IPV4_NAPT=y
+CONFIG_LWIP_L2_TO_L3_COPY=y
+
+# Aumenta um pouco a pilha/memoria disponivel para lwIP sob carga
+CONFIG_LWIP_TCP_MSS=1436
+CONFIG_LWIP_MAX_SOCKETS=16
+
+# HTTP server do portal
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_HTTPD_MAX_URI_LEN=512
+
+# Flash física confirmada nesta placa
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
