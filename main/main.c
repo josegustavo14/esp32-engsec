@@ -135,16 +135,11 @@ void app_main(void) {
     // AP e nao for tratado localmente (DNS/portal) sai pela STA
     // para a internet de verdade.
     // ---------------------------------------------------------
-    esp_netif_ip_info_t ap_ip_info;
-    esp_netif_get_ip_info(ap_netif, &ap_ip_info);
-
-
     ESP_ERROR_CHECK(esp_netif_napt_enable(ap_netif));
     ESP_LOGI(TAG, "NAT habilitado na interface AP (%s)", LOCAL_IP);
 
     // ---------------------------------------------------------
-    // Sobe controle de acesso, DNS proxy (loga/bloqueia dominios)
-    // e o portal HTTP (login sem senha).
+    // Sincroniza o relógio para os registros de envio.
     // ---------------------------------------------------------
     esp_sntp_config_t time_config=ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
     ESP_ERROR_CHECK(esp_netif_sntp_init(&time_config));

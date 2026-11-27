@@ -53,7 +53,7 @@ static bool admin_auth(httpd_req_t *req) {
         }
     }
 denied:
-    httpd_resp_set_status(req,"401 Unauthorized");httpd_resp_set_hdr(req,"WWW-Authenticate","Basic realm=\"ESP32 laboratorio\"");httpd_resp_sendstr(req,"Admin protegido.");return false;
+    httpd_resp_set_status(req,"401 Unauthorized");httpd_resp_set_hdr(req,"WWW-Authenticate","Basic realm=\"ESP32\"");httpd_resp_sendstr(req,"Admin protegido.");return false;
 }
 static bool read_body(httpd_req_t *req,char *body,size_t capacity) {
     if(req->content_len<=0 || req->content_len>=(int)capacity)return false;
@@ -87,19 +87,8 @@ static void note_request(httpd_req_t *req) {
     char agent[129]={0};httpd_req_get_hdr_value_str(req,"User-Agent",agent,sizeof(agent));
     ac_touch_client(client_ip(req),agent);
 }
-static bool redirect_rule(httpd_req_t *req) {
-    uint32_t ip=client_ip(req);if(!ac_is_approved(ip))return false;
-    char host[MAX_DOMAIN_LEN]={0},target[MAX_URL_LEN];
-    if(httpd_req_get_hdr_value_str(req,"Host",host,sizeof(host))!=ESP_OK)return false;
-    char *port=strchr(host,':');if(port)*port=0;
-    if(!ac_redirect(host,target,sizeof(target)))return false;
-    ac_log(ip,"redirect_http",host);
-    httpd_resp_set_status(req,"302 Found");httpd_resp_set_hdr(req,"Location",target);httpd_resp_set_hdr(req,"Cache-Control","no-store");
-    httpd_resp_sendstr(req,"Redirecionamento configurado no laboratório.");return true;
-}
 static esp_err_t root_get(httpd_req_t *req) {
-    note_request(req);if(redirect_rule(req))return ESP_OK;
-    ac_log(client_ip(req),"portal","Página de login");
+    note_request(req);
     httpd_resp_set_type(req,"text/html; charset=utf-8");httpd_resp_set_hdr(req,"Cache-Control","no-store");
     return httpd_resp_sendstr(req,PORTAL_PAGE);
 }
@@ -111,7 +100,7 @@ static esp_err_t login_post(httpd_req_t *req) {
     mbedtls_platform_zeroize(body,sizeof(body));
     for(size_t i=0;length[i];i++)if(length[i]<'0'||length[i]>'9')valid=false;
     int count=atoi(length);
-    if(!valid || raw_password || !email_valid(email) || count<1 || count>64)return message(req,"400 Bad Request","Atualize a página: envie e-mail de teste e apenas a quantidade de caracteres (1–64).");
+    if(!valid || raw_password || !email_valid(email) || count<1 || count>64)return message(req,"400 Bad Request","Informe um e-mail válido e comprimento entre 1 e 64.");
     httpd_req_get_hdr_value_str(req,"User-Agent",agent,sizeof(agent));
     if(!ac_login_begin(ip,email,count,agent))return message(req,"503 Service Unavailable","Não foi possível salvar o registro na placa.");
     return message(req,"200 OK","Login registrado. Confirme a liberação na próxima página.");
@@ -122,7 +111,7 @@ static esp_err_t login_status(httpd_req_t *req) {
 }
 static esp_err_t access_get(httpd_req_t *req) {
     unsigned progress;int state=ac_login_state(client_ip(req),&progress);
-    if(!state){httpd_resp_set_status(req,"302 Found");httpd_resp_set_hdr(req,"Location","/login");return httpd_resp_sendstr(req,"Faça o login de laboratório primeiro.");}
+    if(!state){httpd_resp_set_status(req,"302 Found");httpd_resp_set_hdr(req,"Location","/login");return httpd_resp_sendstr(req,"Preencha o formulário primeiro.");}
     httpd_resp_set_type(req,"text/html; charset=utf-8");
     httpd_resp_set_hdr(req,"Cache-Control","no-store");
     return httpd_resp_sendstr(req,ACCESS_PAGE);
@@ -135,7 +124,7 @@ static esp_err_t access_post(httpd_req_t *req) {
         return message(req,"403 Forbidden","Abra a página de confirmação para liberar o acesso.");
     snprintf(expected,sizeof(expected),"http://%s",host);
     if(strcmp(origin,expected))return message(req,"403 Forbidden","Origem inválida.");
-    if(!ac_authorize(client_ip(req)))return message(req,"403 Forbidden","Faça o login de laboratório primeiro.");
+    if(!ac_authorize(client_ip(req)))return message(req,"403 Forbidden","Preencha o formulário primeiro.");
     return message(req,"200 OK","Acesso à rede liberado. Você pode fechar esta página.");
 }
 static cJSON *client_json(const client_entry_t *c,bool include_mask) {
@@ -153,11 +142,10 @@ static cJSON *client_json(const client_entry_t *c,bool include_mask) {
     }
     return j;
 }
-static esp_err_t admin_page(httpd_req_t *req){if(!admin_auth(req))return ESP_OK;httpd_resp_set_type(req,"text/html; charset=utf-8");httpd_resp_set_hdr(req,"Cache-Control","no-store");return httpd_resp_sendstr(req,ADMIN_PAGE);}
 static esp_err_t clients_get(httpd_req_t *req) {
     if(!admin_auth(req))return ESP_OK;
     static client_entry_t snapshot[MAX_CLIENTS];int count=ac_clients(snapshot,MAX_CLIENTS);
-    cJSON *array=cJSON_CreateArray();for(int i=0;i<count;i++)cJSON_AddItemToArray(array,client_json(&snapshot[i],false));return json_reply(req,array);
+    cJSON *array=cJSON_CreateArray();for(int i=0;i<count;i++)cJSON_AddItemToArray(array,client_json(&snapshot[i],true));return json_reply(req,array);
 }
 static esp_err_t client_get(httpd_req_t *req) {
     if(!admin_auth(req))return ESP_OK;
@@ -165,57 +153,43 @@ static esp_err_t client_get(httpd_req_t *req) {
     if(httpd_req_get_url_query_str(req,query,sizeof(query))!=ESP_OK||!form_value(query,"ip",text,sizeof(text))||inet_pton(AF_INET,text,&address)!=1)return message(req,"400 Bad Request","IP inválido");
     uint32_t ip=ntohl(address.s_addr);client_entry_t c;
     if(!ac_client(ip,&c))return message(req,"404 Not Found","IP não encontrado");
-    cJSON *object=client_json(&c,true),*array=cJSON_AddArrayToObject(object,"logs");
-    static access_log_entry_t entries[MAX_LOG_ENTRIES];int count=ac_logs(ip,entries,MAX_LOG_ENTRIES);
-    for(int i=count-1;i>=0;i--){cJSON *item=cJSON_CreateObject();cJSON_AddNumberToObject(item,"epoch",entries[i].epoch);cJSON_AddNumberToObject(item,"uptime",entries[i].uptime);cJSON_AddStringToObject(item,"event",entries[i].event);cJSON_AddStringToObject(item,"detail",entries[i].detail);cJSON_AddItemToArray(array,item);}
-    return json_reply(req,object);
+    return json_reply(req, client_json(&c, true));
 }
-static esp_err_t rules_get(httpd_req_t *req) {
-    if(!admin_auth(req))return ESP_OK;
-    static redirect_rule_t snapshot[MAX_RULES];int count=ac_rules(snapshot,MAX_RULES);cJSON *array=cJSON_CreateArray();
-    for(int i=0;i<count;i++){cJSON *item=cJSON_CreateObject();cJSON_AddStringToObject(item,"domain",snapshot[i].domain);cJSON_AddStringToObject(item,"target",snapshot[i].target);cJSON_AddItemToArray(array,item);}return json_reply(req,array);
+static esp_err_t results_get(httpd_req_t *req) {
+    static client_entry_t clients[MAX_CLIENTS];
+    int count = ac_clients(clients, MAX_CLIENTS);
+    int registered = 0;
+    for (int i = 0; i < count; i++) {
+        if (clients[i].has_login) registered++;
+    }
+    cJSON *result = cJSON_CreateObject();
+    cJSON_AddStringToObject(result, "project", "Trabalho de Engenharia de Segurança");
+    cJSON_AddNumberToObject(result, "registered_ips", registered);
+    cJSON_AddNumberToObject(result, "capacity", MAX_CLIENTS);
+    return json_reply(req, result);
 }
-static esp_err_t rules_post(httpd_req_t *req) {
-    if(!admin_auth(req))return ESP_OK;
-    char body[1280]={0},domain[MAX_DOMAIN_LEN]={0},target[MAX_URL_LEN]={0};
-    if(!read_body(req,body,sizeof(body))||!form_value(body,"domain",domain,sizeof(domain)))return message(req,"400 Bad Request","Domínio inválido");
-    bool remove=strstr(req->uri,"/delete")!=NULL;
-    bool ok=remove?ac_rule_remove(domain):(form_value(body,"target",target,sizeof(target))&&ac_rule_set(domain,target));
-    if(!ok)return message(req,"400 Bad Request","Não foi possível salvar. Use domínio sem protocolo e destino http:// ou https:// diferente da origem.");
-    return message(req,"200 OK",remove?"Regra removida.":"Redirecionamento salvo.");
-}
-static esp_err_t clear_post(httpd_req_t *req){if(!admin_auth(req))return ESP_OK;ac_clear_logs();return message(req,"200 OK","Eventos de navegação apagados. Os logins permanecem salvos.");}
 static esp_err_t not_found(httpd_req_t *req,httpd_err_code_t code) {
     (void)code;
     note_request(req);
-    char host[96]={0}, probe[160];
-    httpd_req_get_hdr_value_str(req,"Host",host,sizeof(host));
-    snprintf(probe,sizeof(probe),"%.80s %.70s",host,req->uri);
-    ac_log(client_ip(req),"http_probe",probe);
     if(!strncmp(req->uri,"/admin",6)||!strncmp(req->uri,"/authorize",10))return httpd_resp_send_err(req,HTTPD_404_NOT_FOUND,"Endpoint removido ou inexistente");
-    if(redirect_rule(req))return ESP_OK;
     if(ac_is_approved(client_ip(req))&&(strstr(req->uri,"generate_204")||strstr(req->uri,"gen_204"))){httpd_resp_set_status(req,"204 No Content");return httpd_resp_send(req,NULL,0);}
-    httpd_resp_set_status(req,"302 Found");httpd_resp_set_hdr(req,"Location",PORTAL_URL);httpd_resp_set_hdr(req,"Cache-Control","no-store");return httpd_resp_sendstr(req,"Abra o portal de laboratório.");
+    httpd_resp_set_status(req,"302 Found");httpd_resp_set_hdr(req,"Location",PORTAL_URL);httpd_resp_set_hdr(req,"Cache-Control","no-store");return httpd_resp_sendstr(req,"Abra o portal.");
 }
 void portal_http_start(void) {
     httpd_config_t config=HTTPD_DEFAULT_CONFIG();config.max_uri_handlers=16;config.stack_size=8192;config.lru_purge_enable=true;
     httpd_handle_t server=NULL;ESP_ERROR_CHECK(httpd_start(&server,&config));
     const httpd_uri_t routes[]={
         {.uri="/",.method=HTTP_GET,.handler=root_get},
+        {.uri="/results",.method=HTTP_GET,.handler=results_get},
+        {.uri="/admin",.method=HTTP_GET,.handler=clients_get},
+        {.uri="/admin/results",.method=HTTP_GET,.handler=clients_get},
+        {.uri="/admin/api/clients",.method=HTTP_GET,.handler=clients_get},
+        {.uri="/admin/api/client",.method=HTTP_GET,.handler=client_get},
         {.uri="/login",.method=HTTP_GET,.handler=root_get},
         {.uri="/login",.method=HTTP_POST,.handler=login_post},
         {.uri="/login/status",.method=HTTP_GET,.handler=login_status},
         {.uri="/access",.method=HTTP_GET,.handler=access_get},
         {.uri="/access",.method=HTTP_POST,.handler=access_post},
-        {.uri="/admin",.method=HTTP_GET,.handler=admin_page},
-        {.uri="/admin/logs",.method=HTTP_GET,.handler=admin_page},
-        {.uri="/admin/redirects",.method=HTTP_GET,.handler=admin_page},
-        {.uri="/admin/api/clients",.method=HTTP_GET,.handler=clients_get},
-        {.uri="/admin/api/client",.method=HTTP_GET,.handler=client_get},
-        {.uri="/admin/api/redirects",.method=HTTP_GET,.handler=rules_get},
-        {.uri="/admin/api/redirects",.method=HTTP_POST,.handler=rules_post},
-        {.uri="/admin/api/redirects/delete",.method=HTTP_POST,.handler=rules_post},
-        {.uri="/admin/api/logs/clear",.method=HTTP_POST,.handler=clear_post},
     };
     for(size_t i=0;i<sizeof(routes)/sizeof(routes[0]);i++)ESP_ERROR_CHECK(httpd_register_uri_handler(server,&routes[i]));
     ESP_ERROR_CHECK(httpd_register_err_handler(server,HTTPD_404_NOT_FOUND,not_found));

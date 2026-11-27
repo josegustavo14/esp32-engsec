@@ -80,7 +80,7 @@ static int build_a_response(uint8_t *buf, int qlen, uint32_t answer_ip_host_orde
     buf[pos++] = 0x00; buf[pos++] = 0x01;
     // CLASS = IN (1)
     buf[pos++] = 0x00; buf[pos++] = 0x01;
-    // TTL = 60s
+    // TTL = 0s
     buf[pos++] = 0x00; buf[pos++] = 0x00; buf[pos++] = 0x00; buf[pos++] = 0x00;
     // RDLENGTH = 4
     buf[pos++] = 0x00; buf[pos++] = 0x04;
@@ -171,12 +171,11 @@ static void dns_proxy_task(void *arg) {
         if (qclass != 1) continue;
 
         uint32_t client_ip_host = ntohl(client_addr.sin_addr.s_addr);
-        ac_touch_client(client_ip_host,NULL);
 
         // -------------------------------------------------------
         // 1) Cliente ainda nao passou pelo portal -> redireciona
         //    qualquer dominio para o IP do ESP32 (efeito captive
-        //    portal). Loga como "nao aprovado".
+        //    portal).
         // -------------------------------------------------------
         if (!ac_is_approved(client_ip_host)) {
             int resp_len = total_q;
@@ -184,22 +183,11 @@ static void dns_proxy_task(void *arg) {
             else { build_nxdomain_response(buf); buf[3] = 0x80; }
             sendto(sock, buf, resp_len, 0,
                    (struct sockaddr *)&client_addr, addr_len);
-            ac_log(client_ip_host,"dns_portal",domain);
-            continue;
-        }
-
-        char target[MAX_URL_LEN];
-        if(ac_redirect(domain,target,sizeof(target))) {
-            int resp_len=total_q;
-            if(qtype==1)resp_len=build_a_response(buf,total_q,s_ap_ip_host_order);
-            else {build_nxdomain_response(buf);buf[3]=0x80;}
-            sendto(sock,buf,resp_len,0,(struct sockaddr*)&client_addr,addr_len);
-            ac_log(client_ip_host,"dns_redirect",domain);
             continue;
         }
 
         // -------------------------------------------------------
-        // 3) Liberado -> repassa para o DNS real e loga o acesso.
+        // Liberado: encaminha ao DNS externo.
         // -------------------------------------------------------
         uint8_t resp[BUF_SIZE];
         int resp_len = forward_to_upstream(buf, len, resp, sizeof(resp));
@@ -207,7 +195,6 @@ static void dns_proxy_task(void *arg) {
             sendto(sock, resp, resp_len, 0,
                    (struct sockaddr *)&client_addr, addr_len);
         }
-        ac_log(client_ip_host,resp_len>0?"dns":"erro_dns",domain);
     }
 }
 
