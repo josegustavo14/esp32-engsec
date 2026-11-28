@@ -1,8 +1,8 @@
+#include "wifi_token.h"
 #include "portal_config.h"
 #include "portal_http.h"
 #include "access_control.h"
 #include "portal_pages.h"
-#include "admin_secrets.h"
 #include <string.h>
 #include <strings.h>
 #include <stdio.h>
@@ -12,7 +12,6 @@
 #include "esp_log.h"
 #include "lwip/sockets.h"
 #include "lwip/inet.h"
-#include "mbedtls/base64.h"
 #include "mbedtls/platform_util.h"
 #include "cJSON.h"
 
@@ -35,25 +34,21 @@ static esp_err_t json_reply(httpd_req_t *req,cJSON *json) {
 static esp_err_t message(httpd_req_t *req,const char *status,const char *msg) {
     httpd_resp_set_status(req,status);cJSON *json=cJSON_CreateObject();cJSON_AddStringToObject(json,"message",msg);return json_reply(req,json);
 }
-static bool admin_auth(httpd_req_t *req) {
-    char header[192]={0},expected[192]="Basic ";size_t len=0;
-    const char credentials[]="admin:" ADMIN_PASSWORD;
-    mbedtls_base64_encode((unsigned char*)expected+6,sizeof(expected)-6,&len,(const unsigned char*)credentials,strlen(credentials));
-    expected[6+len]=0;
-    if(httpd_req_get_hdr_value_str(req,"Authorization",header,sizeof(header))==ESP_OK && strlen(header)==strlen(expected)) {
-        unsigned difference=0;for(size_t i=0;i<strlen(expected);i++)difference|=(unsigned char)header[i]^(unsigned char)expected[i];
-        if(!difference) {
-            if(req->method==HTTP_POST && httpd_req_get_hdr_value_len(req,"Origin")) {
-                char origin[192],host[128],allowed[160];
-                if(httpd_req_get_hdr_value_str(req,"Origin",origin,sizeof(origin))!=ESP_OK || httpd_req_get_hdr_value_str(req,"Host",host,sizeof(host))!=ESP_OK)goto denied;
-                snprintf(allowed,sizeof(allowed),"http://%s",host);
-                if(strcmp(origin,allowed))goto denied;
-            }
-            return true;
+static bool token_auth(httpd_req_t *req) {
+    const char expected[] = "Bearer " WIFI_CONFIG_TOKEN;
+    char header[sizeof(expected)] = {0};
+    bool valid = httpd_req_get_hdr_value_str(req, "Authorization", header,
+        sizeof(header)) == ESP_OK && strlen(header) == strlen(expected);
+    unsigned difference = 0;
+    if (valid) {
+        for (size_t i = 0; i < strlen(expected); i++) {
+            difference |= (unsigned char)header[i] ^ (unsigned char)expected[i];
         }
     }
-denied:
-    httpd_resp_set_status(req,"401 Unauthorized");httpd_resp_set_hdr(req,"WWW-Authenticate","Basic realm=\"ESP32\"");httpd_resp_sendstr(req,"Admin protegido.");return false;
+    if (valid && difference == 0) return true;
+    httpd_resp_set_hdr(req, "WWW-Authenticate", "Bearer");
+    message(req, "401 Unauthorized", "Token inválido ou ausente.");
+    return false;
 }
 static bool read_body(httpd_req_t *req,char *body,size_t capacity) {
     if(req->content_len<=0 || req->content_len>=(int)capacity)return false;
@@ -143,18 +138,55 @@ static cJSON *client_json(const client_entry_t *c,bool include_mask) {
     return j;
 }
 static esp_err_t clients_get(httpd_req_t *req) {
-    if(!admin_auth(req))return ESP_OK;
+    if(!token_auth(req))return ESP_OK;
     static client_entry_t snapshot[MAX_CLIENTS];int count=ac_clients(snapshot,MAX_CLIENTS);
     cJSON *array=cJSON_CreateArray();for(int i=0;i<count;i++)cJSON_AddItemToArray(array,client_json(&snapshot[i],true));return json_reply(req,array);
 }
 static esp_err_t client_get(httpd_req_t *req) {
-    if(!admin_auth(req))return ESP_OK;
+    if(!token_auth(req))return ESP_OK;
     char query[64],text[16];struct in_addr address;
     if(httpd_req_get_url_query_str(req,query,sizeof(query))!=ESP_OK||!form_value(query,"ip",text,sizeof(text))||inet_pton(AF_INET,text,&address)!=1)return message(req,"400 Bad Request","IP inválido");
     uint32_t ip=ntohl(address.s_addr);client_entry_t c;
     if(!ac_client(ip,&c))return message(req,"404 Not Found","IP não encontrado");
     return json_reply(req, client_json(&c, true));
 }
+static esp_err_t navigation_get(httpd_req_t *req) {
+    if (!token_auth(req)) return ESP_OK;
+    uint32_t filter_ip = 0;
+    if (httpd_req_get_url_query_len(req)) {
+        char query[64], text[16];
+        struct in_addr address;
+        if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+            !form_value(query, "ip", text, sizeof(text)) ||
+            inet_pton(AF_INET, text, &address) != 1) {
+            return message(req, "400 Bad Request", "Informe um IP válido.");
+        }
+        filter_ip = ntohl(address.s_addr);
+    }
+    static dns_event_t events[MAX_DNS_EVENTS];
+    int count = ac_dns_events(events, MAX_DNS_EVENTS);
+    if (count < 0) {
+        return message(req, "503 Service Unavailable", "Falha ao persistir consultas DNS. Tente novamente.");
+    }
+    cJSON *result = cJSON_CreateArray();
+    for (int i = 0; i < count; i++) {
+        dns_event_t *event = &events[i];
+        if (filter_ip && event->ip != filter_ip) continue;
+        char ip[16];
+        ip_string(event->ip, ip);
+        cJSON *item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "ip", ip);
+        cJSON_AddStringToObject(item, "email", event->email);
+        cJSON_AddStringToObject(item, "domain", event->domain);
+        cJSON_AddNumberToObject(item, "epoch", event->epoch);
+        cJSON_AddNumberToObject(item, "uptime", event->uptime);
+        cJSON_AddNumberToObject(item, "query_type", event->query_type);
+        cJSON_AddNumberToObject(item, "response_code", event->response_code);
+        cJSON_AddItemToArray(result, item);
+    }
+    return json_reply(req, result);
+}
+
 static esp_err_t results_get(httpd_req_t *req) {
     static client_entry_t clients[MAX_CLIENTS];
     int count = ac_clients(clients, MAX_CLIENTS);
@@ -179,6 +211,7 @@ void portal_http_start(void) {
     httpd_config_t config=HTTPD_DEFAULT_CONFIG();config.max_uri_handlers=16;config.stack_size=8192;config.lru_purge_enable=true;
     httpd_handle_t server=NULL;ESP_ERROR_CHECK(httpd_start(&server,&config));
     const httpd_uri_t routes[]={
+        {.uri="/admin/navigation",.method=HTTP_GET,.handler=navigation_get},
         {.uri="/",.method=HTTP_GET,.handler=root_get},
         {.uri="/results",.method=HTTP_GET,.handler=results_get},
         {.uri="/admin",.method=HTTP_GET,.handler=clients_get},

@@ -20,3 +20,16 @@ bool ac_client(uint32_t ip, client_entry_t *out);
 bool ac_login_begin(uint32_t ip, const char *email, unsigned password_length, const char *agent);
 bool ac_authorize(uint32_t ip);
 int ac_login_state(uint32_t ip, unsigned *progress);
+
+#define MAX_DNS_EVENTS 64
+typedef struct {
+    uint32_t ip, uptime;
+    int64_t epoch;
+    uint16_t query_type;
+    int16_t response_code;
+    char domain[MAX_DOMAIN_LEN];
+    char email[97];
+} dns_event_t;
+void ac_dns_record(uint32_t ip, const char *domain, uint16_t query_type, int response_code, const char *email);
+int ac_dns_events(dns_event_t *out, int capacity);
+bool ac_dns_flush(void);

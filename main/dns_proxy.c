@@ -189,8 +189,11 @@ static void dns_proxy_task(void *arg) {
         // -------------------------------------------------------
         // Liberado: encaminha ao DNS externo.
         // -------------------------------------------------------
+        client_entry_t client = {0};
+        ac_client(client_ip_host, &client);
         uint8_t resp[BUF_SIZE];
         int resp_len = forward_to_upstream(buf, len, resp, sizeof(resp));
+        ac_dns_record(client_ip_host, domain, qtype, resp_len > 0 ? (resp[3] & 15) : -1, client.email);
         if (resp_len > 0) {
             sendto(sock, resp, resp_len, 0,
                    (struct sockaddr *)&client_addr, addr_len);

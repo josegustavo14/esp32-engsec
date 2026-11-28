@@ -127,7 +127,7 @@ void app_main(void) {
     portal_http_start();
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    ESP_LOGI(TAG, "Aguardando conexao com o uplink (%s)...", UPLINK_SSID);
+    ESP_LOGI(TAG, "Aguardando conexao com o uplink configurado...");
     xEventGroupWaitBits(wifi_event_group, STA_CONNECTED_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
 
     // ---------------------------------------------------------

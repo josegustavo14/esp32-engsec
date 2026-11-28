@@ -20,6 +20,22 @@ static client_entry_t clients[MAX_CLIENTS];
 static bool login_pending[MAX_CLIENTS];
 static SemaphoreHandle_t lock;
 static nvs_handle_t storage;
+typedef struct {
+    uint32_t version, count, head;
+    dns_event_t events[MAX_DNS_EVENTS];
+} dns_history_t;
+
+static dns_history_t dns_history;
+static bool dns_dirty;
+
+static void dns_save_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(10000));
+        ac_dns_flush();
+    }
+}
+
 static uint32_t uptime(void) { return (uint32_t)(esp_timer_get_time()/1000000); }
 static int64_t epoch(void) { time_t t=time(NULL); return t>1700000000 ? (int64_t)t : 0; }
 static client_entry_t *find_locked(uint32_t ip) {
@@ -54,6 +70,16 @@ void ac_init(void) {
         }
     }
     if(changed){ESP_ERROR_CHECK(nvs_set_blob(storage,"clients",clients,sizeof(clients)));ESP_ERROR_CHECK(nvs_commit(storage));}
+    size = sizeof(dns_history);
+    bool history_valid = nvs_get_blob(storage, "dns_history", &dns_history, &size) == ESP_OK &&
+        size == sizeof(dns_history) && dns_history.version == 1 &&
+        dns_history.count <= MAX_DNS_EVENTS && dns_history.head < MAX_DNS_EVENTS;
+    if (!history_valid) {
+        memset(&dns_history, 0, sizeof(dns_history));
+        dns_history.version = 1;
+    }
+    configASSERT(xTaskCreate(dns_save_task, "dns_save", 4096, NULL, 2, NULL) == pdPASS);
+
 }
 void ac_touch_client(uint32_t ip, const char *agent) {
     if (!ip) return;
@@ -107,4 +133,55 @@ int ac_login_state(uint32_t ip,unsigned *progress) {
     int state=c?(c->approved?2:(login_pending[c-clients]?1:0)):0;
     xSemaphoreGive(lock);
     *progress=state==2?100:0;return state;
+}
+
+void ac_dns_record(uint32_t ip, const char *domain, uint16_t query_type, int response_code, const char *email) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    unsigned index = (dns_history.head + dns_history.count) % MAX_DNS_EVENTS;
+    if (dns_history.count == MAX_DNS_EVENTS) {
+        dns_history.head = (dns_history.head + 1) % MAX_DNS_EVENTS;
+    } else {
+        dns_history.count++;
+    }
+    dns_event_t *event = &dns_history.events[index];
+    memset(event, 0, sizeof(*event));
+    event->ip = ip;
+    event->uptime = uptime();
+    event->epoch = epoch();
+    event->query_type = query_type;
+    event->response_code = response_code;
+    strlcpy(event->domain, domain, sizeof(event->domain));
+    strlcpy(event->email, email, sizeof(event->email));
+    dns_dirty = true;
+    xSemaphoreGive(lock);
+}
+
+static bool dns_flush_locked(void) {
+    if (!dns_dirty) return true;
+    bool saved = nvs_set_blob(storage, "dns_history", &dns_history, sizeof(dns_history)) == ESP_OK &&
+        nvs_commit(storage) == ESP_OK;
+    if (saved) dns_dirty = false;
+    return saved;
+}
+
+bool ac_dns_flush(void) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    bool saved = dns_flush_locked();
+    xSemaphoreGive(lock);
+    return saved;
+}
+
+int ac_dns_events(dns_event_t *out, int capacity) {
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (!dns_flush_locked()) {
+        xSemaphoreGive(lock);
+        return -1;
+    }
+    int count = dns_history.count < capacity ? dns_history.count : capacity;
+    for (int i = 0; i < count; i++) {
+        unsigned index = (dns_history.head + dns_history.count - 1 - i) % MAX_DNS_EVENTS;
+        out[i] = dns_history.events[index];
+    }
+    xSemaphoreGive(lock);
+    return count;
 }

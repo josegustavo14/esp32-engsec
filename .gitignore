@@ -12,3 +12,9 @@ main/admin_secrets.h
 admin_access.txt
 
 /lab4-engsec-relatorio.tex
+
+main/wifi_token.h
+
+/video/
+/output/
+.DS_Store
